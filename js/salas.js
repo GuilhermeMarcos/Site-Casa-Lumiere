@@ -1,7 +1,7 @@
 /* Agendamento de salas da Casa Lumière: agenda, pré-reserva e minhas reservas, ligado à API */
 (function(){
   /* Tudo o que a equipe altera no painel (salas, horários fixos, funcionamento) vem de /api/agenda */
-  var CONFIG = { salas: [], fixos: [], abre: 7, fecha: 20, diasAFrente: 100, diasAbertos: [0,1,2,3,4,5,6], whatsappAgatha: '5519992487347' };
+  var CONFIG = { salas: [], fixos: [], bloqueios: [], abre: 7, fecha: 20, diasAFrente: 100, diasAbertos: [0,1,2,3,4,5,6], whatsappAgatha: '5519992487347' };
   var MONO = 'assets/img/monograma.webp';
   var EXPIRA_TXT = '1h30';
 
@@ -38,6 +38,13 @@
       return false;
     });
   }
+
+  /* Horário fechado pela equipe (feriado, manutenção): bloqueio sem sala vale para todas */
+  function bloqueado(sala, data, h){
+    var s = CONFIG.salas[sala]; if(!s) return false;
+    return CONFIG.bloqueios.some(function(b){ return (!b.sala || b.sala === s.id) && data >= b.deData && data <= b.ateData && h >= b.de && h < b.ate; });
+  }
+  function travado(sala, data, h){ return fixo(sala, data, h) || bloqueado(sala, data, h); }
 
   /* ===== Estado ===== */
   var st = { sala: 0, data: null, sel: [], ocupados: {}, minhas: [], pronto: false, conta: null, parceria: null, extrato: null };
@@ -87,6 +94,7 @@
       CONFIG.salas = r.salas.map(function(s){ return { id: s.id, nome: s.nome, tipo: s.tipo, descricao: s.descricao, foto: s.foto, precos: s.precos || [], indisponivel: !s.disponivel }; });
       st.parceria = r.parceria || null;
       CONFIG.fixos = r.fixos;
+      CONFIG.bloqueios = r.bloqueios || [];
       ['abre', 'fecha', 'diasAFrente', 'diasAbertos', 'whatsappAgatha'].forEach(function(k){ if(r.geral[k] !== undefined) CONFIG[k] = r.geral[k]; });
       var mapa = {}; r.ocupados.forEach(function(o){ mapa[o.sala + '_' + o.data + '_' + o.hora] = o; });
       st.ocupados = mapa;
@@ -129,7 +137,7 @@
   /* ===== Leitura do estado ===== */
   function reservaDe(sala, data, h){ var s = CONFIG.salas[sala]; return s ? st.ocupados[s.id + '_' + data + '_' + h] : null; }
   function passou(data, h){ var a = agoraLocal(); return data < a.data || (data === a.data && h <= a.hora); }
-  function livres(sala, data){ var n = 0; for(var h = CONFIG.abre; h < CONFIG.fecha; h++){ if(!reservaDe(sala, data, h) && !fixo(sala, data, h) && !passou(data, h)) n++; } return n; }
+  function livres(sala, data){ var n = 0; for(var h = CONFIG.abre; h < CONFIG.fecha; h++){ if(!reservaDe(sala, data, h) && !travado(sala, data, h) && !passou(data, h)) n++; } return n; }
   function abertas(){ var a = []; CONFIG.salas.forEach(function(s, i){ if(!s.indisponivel) a.push(i); }); return a; }
 
   /* ===== Desenho ===== */
@@ -221,7 +229,7 @@
       c.appendChild(b);
     });
   }
-  function livreEm(h){ return !reservaDe(st.sala, st.data, h) && !fixo(st.sala, st.data, h) && !passou(st.data, h); }
+  function livreEm(h){ return !reservaDe(st.sala, st.data, h) && !travado(st.sala, st.data, h) && !passou(st.data, h); }
   function escolherHora(h){
     var i = st.sel.indexOf(h);
     if(i >= 0){ st.sel.splice(i, 1); }
@@ -247,7 +255,8 @@
       b.innerHTML = '<span class="h"></span><span class="st"></span>';
       b.querySelector('.h').textContent = pad(h) + 'h';
       var estado = 'Livre';
-      if(fixo(st.sala, st.data, h)){ b.disabled = true; estado = 'Horário fixo'; b.classList.add('fixa'); }
+      if(bloqueado(st.sala, st.data, h)){ b.disabled = true; estado = 'Indisponível'; b.classList.add('fixa'); }
+      else if(fixo(st.sala, st.data, h)){ b.disabled = true; estado = 'Horário fixo'; b.classList.add('fixa'); }
       else if(r){ b.disabled = true; var ro = rotuloOcupado(r); estado = ro[0]; b.classList.add(ro[1]); }
       else if(p){ b.disabled = true; estado = 'Encerrado'; b.classList.add('passou'); }
       else { b.setAttribute('aria-pressed', sel ? 'true' : 'false'); if(sel) estado = 'Selecionado'; }
@@ -317,6 +326,7 @@
         var r = reservaDe(s, st.data, h);
         var b = d.createElement('button'); b.type = 'button'; b.className = 'cel';
         if(nome.indisponivel){ b.classList.add('fechada'); b.disabled = true; b.title = nome.nome + ': indisponível'; }
+        else if(bloqueado(s, st.data, h)){ b.classList.add('fechada'); b.disabled = true; b.title = rotulo + ', ' + pad(h) + 'h: indisponível'; }
         else if(fixo(s, st.data, h)){ b.classList.add('ocupada'); b.disabled = true; b.title = rotulo + ', ' + pad(h) + 'h: horário fixo'; }
         else if(r){ var conf = r.status === 'confirmada'; b.classList.add('ocupada'); if(!conf) b.classList.add('pre'); else if(r.minha) b.classList.add('minha'); b.disabled = true; b.title = rotulo + ', ' + pad(h) + 'h: ' + (conf ? (r.minha ? 'sua reserva' : 'reservado') : 'pré-reservado'); }
         else if(passou(st.data, h)){ b.disabled = true; }
@@ -501,7 +511,7 @@
     if(enviando || !st.sel.length) return;
     var erro = $('f-erro'); erro.hidden = true;
     if(!st.conta){ pedirConta(jaEntrou() ? 'entrar' : 'criar', enviar); return; }
-    var horas = st.sel.slice().filter(function(h){ return !fixo(st.sala, st.data, h); }).sort(function(a,b){return a-b;});
+    var horas = st.sel.slice().filter(function(h){ return !travado(st.sala, st.data, h); }).sort(function(a,b){return a-b;});
     if(!horas.length) return;
     var salaId = CONFIG.salas[st.sala].id, data = st.data;
     enviando = true; $('f-btn').disabled = true; $('f-btn').textContent = 'Pré-reservando…';

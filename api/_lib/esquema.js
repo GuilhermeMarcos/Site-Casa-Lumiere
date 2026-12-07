@@ -138,6 +138,23 @@ const TABELAS = [
     resultado TEXT NOT NULL
   )`,
   'CREATE INDEX IF NOT EXISTS acessos_usuario ON acessos (usuario_id, quando DESC)',
+  // Horários bloqueados pela equipe (feriado, manutenção, uso da Casa). Sala vazia = todas as salas.
+  // de = 0 e ate = 24 é o dia inteiro, mesmo se o horário de funcionamento mudar depois.
+  `CREATE TABLE IF NOT EXISTS bloqueios (
+    id TEXT PRIMARY KEY,
+    sala TEXT REFERENCES salas(id) ON DELETE CASCADE,
+    de_data DATE NOT NULL,
+    ate_data DATE NOT NULL,
+    de SMALLINT NOT NULL,
+    ate SMALLINT NOT NULL,
+    motivo TEXT NOT NULL DEFAULT '',
+    criado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (ate_data >= de_data AND ate > de)
+  )`,
+  'CREATE INDEX IF NOT EXISTS bloqueios_datas ON bloqueios (ate_data)',
+  // Fundadoras aparecem numa área própria do site, separadas da equipe
+  `ALTER TABLE profissionais ADD COLUMN IF NOT EXISTS fundadora BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT ''`,
   `CREATE TABLE IF NOT EXISTS tentativas (
     email TEXT PRIMARY KEY,
     falhas INT NOT NULL DEFAULT 0,
@@ -194,6 +211,12 @@ async function criar() {
     await tx(PROFISSIONAIS.map((p) => [
       'INSERT INTO profissionais (id, nome, especialidade, foto_url, credito_foto, ordem) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING', p,
     ]));
+  }
+  // Uma vez só: Luiza e Agatha, já cadastradas como profissionais, passam para a área das fundadoras
+  const fund = await q("INSERT INTO config (chave, valor) VALUES ('semente_fundadoras', 'true'::jsonb) ON CONFLICT (chave) DO NOTHING RETURNING chave");
+  if (fund.length) {
+    await q(`UPDATE profissionais SET fundadora = true
+              WHERE nome ILIKE 'luiza%' OR nome ILIKE 'luísa%' OR nome ILIKE 'luisa%' OR nome ILIKE 'agatha%' OR nome ILIKE 'ágatha%'`);
   }
   const ja = await q("SELECT 1 FROM config WHERE chave = 'geral'");
   if (ja.length) return;

@@ -42,6 +42,11 @@ export function fixoOcupa(fixos, sala, data, h) {
   });
 }
 
+// Um bloqueio da equipe fecha esta sala, neste dia, nesta hora? (bloqueio sem sala vale para todas)
+export function bloqueioOcupa(bloqueios, sala, data, h) {
+  return bloqueios.some((b) => (!b.sala || b.sala === sala) && data >= b.deData && data <= b.ateData && h >= b.de && h < b.ate);
+}
+
 // "9h às 12h, 14h às 15h"
 export function faixa(horas) {
   const h = [...horas].sort((a, b) => a - b);
