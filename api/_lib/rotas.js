@@ -9,7 +9,7 @@ import {
 import { ipDe, ipLimite } from './http.js';
 import { correioAtivo, enviarEmail, emailCodigo, emailJaTemConta } from './correio.js';
 import { criarCodigo, usarCodigo } from './codigos.js';
-import { agoraLocal, dataValida, diaSemana, somarDias, fixoOcupa, horasValidas } from './agenda.js';
+import { agoraLocal, dataValida, diaSemana, somarDias, fixoOcupa, bloqueioOcupa, horasValidas, diferencaDias } from './agenda.js';
 import { GERAL_PADRAO } from './esquema.js';
 import { guardarFoto } from './armazenamento.js';
 import { validarPrecos, calcularValor, porcentagem, dinheiro } from './precos.js';
@@ -23,9 +23,12 @@ const EXPIRAR = [
   ["DELETE FROM reserva_horas h USING reservas r WHERE h.reserva_id = r.id AND r.status = 'expirada'"],
 ];
 const SQL_GERAL = ["SELECT valor FROM config WHERE chave = 'geral'"];
-const COLS_PROF = `id, nome, especialidade, registro, whatsapp, foto_url AS foto, credito_foto AS credito, ativo, ordem`;
+const COLS_PROF = `id, nome, especialidade, registro, whatsapp, foto_url AS foto, credito_foto AS credito, ativo, ordem, fundadora, bio`;
 const SQL_SALAS = ['SELECT id, nome, tipo, descricao, foto_url AS foto, disponivel, ordem, precos FROM salas ORDER BY ordem, nome'];
 const SQL_FIXOS = ['SELECT id, sala, repete, dia_semana AS "diaSemana", a_cada_dias AS "aCadaDias", de, ate, desde::text AS desde FROM fixos ORDER BY sala, de'];
+// Bloqueios que ainda valem (os que já passaram não interessam a ninguém)
+const COLS_BLOQ = `id, sala, de_data::text AS "deData", ate_data::text AS "ateData", de, ate`;
+const sqlBloqueios = (desde) => [`SELECT ${COLS_BLOQ}, motivo FROM bloqueios WHERE ate_data >= $1::date ORDER BY de_data, de`, [desde]];
 const COLS_RESERVA = `r.id, r.sala, r.data::text AS data, r.horas, r.nome, r.especialidade, r.telefone, r.status, r.origem,
   r.expira_em AS "expiraEm", r.criado_em AS "criadoEm", r.confirmada_em AS "confirmadaEm",
   r.valor::float8 AS valor, r.valor_cheio::float8 AS "valorCheio", r.desconto_pct::float8 AS "descontoPct", r.parceiro_id AS "parceiroId",
@@ -63,7 +66,7 @@ function telefoneOk(t) { const n = soDigitos(t); return n.length >= 10 && n.leng
 
 /* ===== Validação de um pedido de reserva ===== */
 async function validarPedido({ sala, data, horas }, { equipe }) {
-  const [, , g, salas, fixos] = await tx([...EXPIRAR, SQL_GERAL, SQL_SALAS, SQL_FIXOS]);
+  const [, , g, salas, fixos, bloqueios] = await tx([...EXPIRAR, SQL_GERAL, SQL_SALAS, SQL_FIXOS, sqlBloqueios(dataValida(data) ? data : agoraLocal().data)]);
   const geral = geralDe(g);
   const s = salas.find((x) => x.id === sala);
   if (!s) throw new Falha(404, 'sala', 'Essa sala não existe.');
@@ -79,6 +82,8 @@ async function validarPedido({ sala, data, horas }, { equipe }) {
   }
   const fixo = lista.find((h) => fixoOcupa(fixos, sala, data, h));
   if (fixo !== undefined) throw new Falha(409, 'fixo', `${fixo}h é um horário fixo dessa sala.`);
+  const bloq = lista.find((h) => bloqueioOcupa(bloqueios, sala, data, h));
+  if (bloq !== undefined) throw new Falha(409, 'bloqueado', equipe ? `${bloq}h está bloqueado nessa sala. Desbloqueie o horário antes de reservar.` : `${bloq}h não está disponível nessa sala.`);
   return { geral, sala: s, horas: lista };
 }
 
@@ -93,7 +98,8 @@ function ocupado(e) {
 async function agenda(req) {
   const u = await usuarioAtual(req);
   const agora = agoraLocal();
-  const [, , g, salas, fixos] = await tx([...EXPIRAR, SQL_GERAL, SQL_SALAS, SQL_FIXOS]);
+  const [, , g, salas, fixos, bloqueios] = await tx([...EXPIRAR, SQL_GERAL, SQL_SALAS, SQL_FIXOS,
+    [`SELECT ${COLS_BLOQ} FROM bloqueios WHERE ate_data >= $1::date ORDER BY de_data, de`, [agora.data]]]);
   const geral = geralDe(g);
   const ate = somarDias(agora.data, geral.diasAFrente + 1);
   const ocupados = await q(
@@ -107,6 +113,7 @@ async function agenda(req) {
     geral: { abre: geral.abre, fecha: geral.fecha, diasAFrente: geral.diasAFrente, diasAbertos: geral.diasAbertos, whatsappAgatha: geral.whatsappAgatha },
     salas,
     fixos,
+    bloqueios,
     ocupados,
     parceria: await parceriaPublica(u),
   }];
@@ -366,7 +373,7 @@ async function dadosEquipe(req) {
   const u = await exigirEquipe(req);
   const desde = somarDias(agoraLocal().data, -60);
   const umAno = somarDias(agoraLocal().data, -366);
-  const [, , g, salas, fixos, profissionais, reservas, parceiros, atendimentos, acessos] = await tx([...EXPIRAR, SQL_GERAL, SQL_SALAS, SQL_FIXOS, [
+  const [, , g, salas, fixos, bloqueios, profissionais, reservas, parceiros, atendimentos, acessos] = await tx([...EXPIRAR, SQL_GERAL, SQL_SALAS, SQL_FIXOS, sqlBloqueios(desde), [
     `SELECT ${COLS_PROF} FROM profissionais ORDER BY ordem, nome`,
   ], [
     `SELECT ${COLS_RESERVA}, us.email AS "emailConta"
@@ -383,7 +390,7 @@ async function dadosEquipe(req) {
     `SELECT quando, ip, local, aparelho, resultado FROM acessos WHERE usuario_id = $1 ORDER BY quando DESC LIMIT 25`, [u.id],
   ]]);
   const seguranca = { acessos, segundaEtapa: !exigir2fa() ? 'desligada' : correioAtivo() ? 'email' : 'codigo_equipe', email: mascarar(u.email) };
-  return [200, { conta: publico(u), agora: agoraLocal(), geral: geralDe(g), salas, fixos, profissionais, reservas, parceiros, atendimentos, seguranca }];
+  return [200, { conta: publico(u), agora: agoraLocal(), geral: geralDe(g), salas, fixos, bloqueios, profissionais, reservas, parceiros, atendimentos, seguranca }];
 }
 
 // Valor de uma reserva lançada pela equipe: parceiro opcional e valor ajustado à mão (opcional)
@@ -454,8 +461,9 @@ async function confirmarEquipe(req, p) {
   const [r] = await q('SELECT sala, data::text AS data, horas, status FROM reservas WHERE id = $1', [p.id]);
   if (!r) throw new Falha(404, 'reserva', 'Reserva não encontrada.');
   if (r.status === 'confirmada') return [200, { ok: true }];
-  const [fixos] = await tx([SQL_FIXOS]);
+  const [fixos, bloqueios] = await tx([SQL_FIXOS, sqlBloqueios(r.data)]);
   if (r.horas.some((h) => fixoOcupa(fixos, r.sala, r.data, h))) throw new Falha(409, 'fixo', 'Esse horário virou horário fixo. Edite a reserva antes de confirmar.');
+  if (r.horas.some((h) => bloqueioOcupa(bloqueios, r.sala, r.data, h))) throw new Falha(409, 'bloqueado', 'Esse horário foi bloqueado. Desbloqueie ou edite a reserva antes de confirmar.');
   try {
     await tx([
       ["UPDATE reservas SET status = 'confirmada', confirmada_em = now(), expira_em = NULL WHERE id = $1", [p.id]],
@@ -529,7 +537,7 @@ async function contatoPublico() {
 
 /* ===== Profissionais (página Profissionais e galeria do início) ===== */
 async function profissionaisPublico() {
-  const lista = await q(`SELECT id, nome, especialidade, registro, whatsapp, foto_url AS foto, credito_foto AS credito
+  const lista = await q(`SELECT id, nome, especialidade, registro, whatsapp, foto_url AS foto, credito_foto AS credito, fundadora, bio
                            FROM profissionais WHERE ativo ORDER BY ordem, nome`);
   return [200, { profissionais: lista }];
 }
@@ -546,6 +554,8 @@ function dadosProfissional(c, parcial) {
     out.whatsapp = w;
   }
   if (c.ativo !== undefined) out.ativo = !!c.ativo;
+  if (c.fundadora !== undefined) out.fundadora = !!c.fundadora;
+  if (c.bio !== undefined) out.bio = texto(c.bio, 600);
   return out;
 }
 
@@ -553,9 +563,9 @@ async function criarProfissional(req, _p, c) {
   await exigirEquipe(req);
   const d = dadosProfissional(c, false);
   const id = novoId('prof-');
-  await q(`INSERT INTO profissionais (id, nome, especialidade, registro, whatsapp, credito_foto, ativo, ordem)
-           SELECT $1, $2, $3, $4, $5, $6, $7, COALESCE(max(ordem), 0) + 1 FROM profissionais`,
-    [id, d.nome, d.especialidade || '', d.registro || '', d.whatsapp || '', d.credito_foto || '', d.ativo !== false]);
+  await q(`INSERT INTO profissionais (id, nome, especialidade, registro, whatsapp, credito_foto, ativo, fundadora, bio, ordem)
+           SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE(max(ordem), 0) + 1 FROM profissionais`,
+    [id, d.nome, d.especialidade || '', d.registro || '', d.whatsapp || '', d.credito_foto || '', d.ativo !== false, !!d.fundadora, d.bio || '']);
   return [201, { id }];
 }
 
@@ -573,13 +583,18 @@ async function editarProfissional(req, p, c) {
 // Sobe ou desce uma posição na página (troca a ordem com o vizinho)
 async function moverProfissional(req, p, c) {
   await exigirEquipe(req);
-  const lista = await q('SELECT id, ordem FROM profissionais ORDER BY ordem, nome');
-  const i = lista.findIndex((x) => x.id === p.id);
-  if (i < 0) throw new Falha(404, 'profissional', 'Profissional não encontrado.');
+  const todos = await q('SELECT id, ordem, fundadora FROM profissionais ORDER BY ordem, nome');
+  const alvo = todos.find((x) => x.id === p.id);
+  if (!alvo) throw new Falha(404, 'profissional', 'Profissional não encontrado.');
+  // Sobe e desce dentro do mesmo grupo (fundadoras ou equipe); a posição no total continua única
+  const lista = todos.filter((x) => x.fundadora === alvo.fundadora);
+  const i = lista.indexOf(alvo);
   const j = c.para === 'cima' ? i - 1 : c.para === 'baixo' ? i + 1 : -1;
   if (j < 0 || j >= lista.length) return [200, { ok: true }];
   [lista[i], lista[j]] = [lista[j], lista[i]];
-  await tx(lista.map((x, k) => ['UPDATE profissionais SET ordem = $2 WHERE id = $1', [x.id, k + 1]]));
+  let k = 0;
+  const nova = todos.map((x) => (x.fundadora === alvo.fundadora ? lista[k++] : x));
+  await tx(nova.map((x, n) => ['UPDATE profissionais SET ordem = $2 WHERE id = $1', [x.id, n + 1]]));
   return [200, { ok: true }];
 }
 
@@ -615,6 +630,43 @@ async function criarFixo(req, _p, c) {
   await q(`INSERT INTO fixos (id, sala, repete, dia_semana, a_cada_dias, de, ate, desde) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date)`,
     [id, s.id, repete, dia, repete === 'aCadaDias' ? (Number(c.aCadaDias) || 15) : null, de, ate, desde]);
   return [201, { id }];
+}
+
+/* ===== Bloqueios: horário fechado pela equipe, sem ser reserva ===== */
+async function criarBloqueio(req, _p, c) {
+  await exigirEquipe(req);
+  const deData = texto(c.deData, 10), ateData = c.ateData ? texto(c.ateData, 10) : deData;
+  if (!dataValida(deData) || !dataValida(ateData)) throw new Falha(400, 'data', 'Escolha um dia válido.');
+  if (ateData < deData) throw new Falha(400, 'data', 'O último dia precisa ser igual ou depois do primeiro.');
+  if (diferencaDias(ateData, deData) > 366) throw new Falha(400, 'data', 'Bloqueie no máximo um ano de cada vez.');
+  const diaInteiro = !!c.diaInteiro;
+  const de = diaInteiro ? 0 : Number(c.de), ate = diaInteiro ? 24 : Number(c.ate);
+  if (!Number.isInteger(de) || !Number.isInteger(ate) || de < 0 || ate > 24 || ate <= de) throw new Falha(400, 'horas', 'O horário final precisa ser depois do inicial.');
+  let sala = null;
+  if (c.sala) {
+    const [s] = await q('SELECT id FROM salas WHERE id = $1', [texto(c.sala, 40)]);
+    if (!s) throw new Falha(400, 'sala', 'Escolha a sala.');
+    sala = s.id;
+  }
+  // Não bloqueia por cima de quem já reservou: a equipe cancela ou muda a reserva antes
+  const [, , choque] = await tx([...EXPIRAR, [
+    `SELECT r.nome, h.data::text AS data, h.hora FROM reserva_horas h JOIN reservas r ON r.id = h.reserva_id
+      WHERE h.data BETWEEN $1::date AND $2::date AND h.hora >= $3 AND h.hora < $4 AND ($5::text IS NULL OR h.sala = $5)
+      ORDER BY h.data, h.hora LIMIT 1`, [deData, ateData, de, ate, sala]]]);
+  if (choque.length) {
+    const x = choque[0], [a, m, dd] = x.data.split('-');
+    throw new Falha(409, 'reservado', `Já existe reserva de ${x.nome} em ${dd}/${m}/${a} às ${x.hora}h. Cancele ou mude essa reserva antes de bloquear.`);
+  }
+  const id = novoId('bloq-');
+  await q('INSERT INTO bloqueios (id, sala, de_data, ate_data, de, ate, motivo) VALUES ($1, $2, $3::date, $4::date, $5, $6, $7)',
+    [id, sala, deData, ateData, de, ate, texto(c.motivo, 80)]);
+  return [201, { id }];
+}
+
+async function removerBloqueio(req, p) {
+  await exigirEquipe(req);
+  await q('DELETE FROM bloqueios WHERE id = $1', [p.id]);
+  return [200, { ok: true }];
 }
 
 async function removerFixo(req, p) {
@@ -824,6 +876,8 @@ export const ROTAS = [
   ['POST', '/api/admin/profissionais/:id/mover', moverProfissional],
   ['POST', '/api/admin/fixos', criarFixo],
   ['DELETE', '/api/admin/fixos/:id', removerFixo],
+  ['POST', '/api/admin/bloqueios', criarBloqueio],
+  ['DELETE', '/api/admin/bloqueios/:id', removerBloqueio],
   ['PUT', '/api/admin/config', salvarConfig],
   ['POST', '/api/admin/usuarios/senha', senhaCliente],
   ['POST', '/api/admin/parceiros', criarParceiro],

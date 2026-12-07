@@ -100,10 +100,14 @@
       return false;
     });
   }
+  function bloqueioDe(salaId, data, h){
+    return (st.bloqueios || []).filter(function(b){ return (!b.sala || b.sala === salaId) && data >= b.deData && data <= b.ateData && h >= b.de && h < b.ate; })[0];
+  }
   function conflito(salaId, data, horas, ignorarId){
     for(var i = 0; i < horas.length; i++){
       var h = horas[i];
       if(fixoOcupa(salaId, data, h)) return h + 'h é horário fixo';
+      if(bloqueioDe(salaId, data, h)) return h + 'h está bloqueado. Desbloqueie em Reservas, na parte "Horários bloqueados"';
       var outra = st.reservas.filter(function(r){ return r.id !== ignorarId && r.status !== 'expirada' && r.sala === salaId && r.data === data && (r.horas || []).indexOf(h) >= 0; })[0];
       if(outra) return h + 'h já está com ' + (outra.nome || 'outra reserva');
     }
@@ -134,7 +138,7 @@
     if(!st.carregado){ titulo.innerHTML = 'Painel da <em>Casa</em>'; sub.textContent = ''; return; }
     var nomeCurto = /\s(e|E)\s/.test(st.nome || '') ? st.nome.trim() : (st.nome || '').trim().split(/\s+/)[0]; /* conta da dupla: "Luiza e Agatha" */
     if(st.aba === 'inicio'){ titulo.innerHTML = 'Olá, <em></em>'; titulo.querySelector('em').textContent = nomeCurto || 'equipe'; sub.textContent = 'Hoje é ' + limpa(fmtLongo.format(hoje)) + '.'; }
-    else { titulo.textContent = SECOES.filter(function(s){ return s[0] === st.aba; })[0][1]; sub.textContent = {reservas:'Confirme pré-reservas, crie e altere reservas.', salas:'Nome, tipo, foto, preços e disponibilidade de cada sala.', profissionais:'Quem aparece na página Profissionais do site, com foto e especialidade.', parceiros:'Desconto no aluguel, atendimentos lançados e repasses.', fixos:'Horários que já ficam reservados e se repetem.', seguranca:'Verificação em duas etapas, aparelhos conectados e últimos acessos.', funcionamento:'Horário de abertura, dias e contato que recebe as pré-reservas.'}[st.aba]; }
+    else { titulo.textContent = SECOES.filter(function(s){ return s[0] === st.aba; })[0][1]; sub.textContent = {reservas:'Confirme pré-reservas, crie reservas e bloqueie horários.', salas:'Nome, tipo, foto, preços e disponibilidade de cada sala.', profissionais:'Fundadoras e equipe que aparecem no site, com foto e especialidade.', parceiros:'Desconto no aluguel, atendimentos lançados e repasses.', fixos:'Horários que já ficam reservados e se repetem.', seguranca:'Verificação em duas etapas, aparelhos conectados e últimos acessos.', funcionamento:'Horário de abertura, dias e contato que recebe as pré-reservas.'}[st.aba]; }
     var s = el('div', 'secao'); s.setAttribute('role', 'tabpanel'); s.setAttribute('aria-labelledby', 'tab-' + st.aba);
     ({inicio: telaInicio, reservas: telaReservas, salas: telaSalas, profissionais: telaProfissionais, parceiros: telaParceiros, fixos: telaFixos, funcionamento: telaFuncionamento, seguranca: telaSeguranca})[st.aba](s);
     area.appendChild(s);
@@ -215,7 +219,10 @@
     if(pre.length) b1.appendChild(listaReservas(pre.sort(ordem), false));
     else b1.appendChild(vazio('Nada para confirmar', 'Quando alguém pré-reservar uma sala pelo site, a pré-reserva aparece aqui.'));
     s.appendChild(b1);
-    var b2 = bloco('Hoje', ''); var acao = el('button', 'btn-borda', 'Nova reserva'); acao.type = 'button'; acao.addEventListener('click', function(){ formReserva(null); }); b2.querySelector('.bloco-cab').appendChild(acao);
+    var b2 = bloco('Hoje', ''); var bts2 = el('div', 'cab-botoes');
+    var bq = el('button', 'btn-borda', 'Bloquear horário'); bq.type = 'button'; bq.addEventListener('click', function(){ formBloqueio(); }); bts2.appendChild(bq);
+    var acao = el('button', 'btn-borda', 'Nova reserva'); acao.type = 'button'; acao.addEventListener('click', function(){ formReserva(null); }); bts2.appendChild(acao);
+    b2.querySelector('.bloco-cab').appendChild(bts2);
     if(hojeRes.length) b2.appendChild(listaReservas(hojeRes.sort(ordem), false));
     else b2.appendChild(vazio('Nenhuma reserva hoje', 'As salas estão livres hoje, fora os horários fixos.'));
     s.appendChild(b2);
@@ -269,7 +276,10 @@
 
   /* Reservas */
   function telaReservas(s){
-    var b = bloco('Agenda de reservas', ''); var nova = el('button', 'btn', 'Nova reserva'); nova.type = 'button'; nova.addEventListener('click', function(){ formReserva(null); }); b.querySelector('.bloco-cab').appendChild(nova);
+    var b = bloco('Agenda de reservas', ''); var bts = el('div', 'cab-botoes');
+    var bloq = el('button', 'btn-borda', 'Bloquear horário'); bloq.type = 'button'; bloq.addEventListener('click', function(){ formBloqueio(); }); bts.appendChild(bloq);
+    var nova = el('button', 'btn', 'Nova reserva'); nova.type = 'button'; nova.addEventListener('click', function(){ formReserva(null); }); bts.appendChild(nova);
+    b.querySelector('.bloco-cab').appendChild(bts);
     var f = el('div', 'filtros');
     var pil = el('div', 'pilulas'); pil.setAttribute('role', 'group'); pil.setAttribute('aria-label', 'Situação');
     [['todas', 'Próximas'], ['pre', 'Pré-reservas'], ['ok', 'Confirmadas'], ['passadas', 'Passadas']].forEach(function(o){
@@ -295,6 +305,69 @@
     if(lista.length) b.appendChild(listaReservas(lista, true));
     else b.appendChild(vazio('Nenhuma reserva aqui', st.filtro === 'pre' ? 'Não há pré-reservas esperando confirmação.' : 'Use "Nova reserva" para registrar uma reserva feita por telefone ou WhatsApp.'));
     s.appendChild(b);
+    s.appendChild(blocoBloqueios());
+  }
+
+  /* Bloqueios: horário fechado (feriado, manutenção, uso da Casa). Não é reserva e ninguém consegue reservar por cima */
+  function descreverBloqueio(b){
+    var dias = b.deData === b.ateData ? diaLongo(b.deData) : diaCurto(b.deData) + ' até ' + diaCurto(b.ateData);
+    var horas = (b.de === 0 && b.ate === 24) ? 'Dia inteiro' : b.de + 'h às ' + b.ate + 'h';
+    return [b.sala ? nomeSala(b.sala) : 'Todas as salas', dias, horas];
+  }
+  function blocoBloqueios(){
+    var b = bloco('Horários bloqueados', 'No site aparecem como indisponíveis. O motivo fica só aqui no painel');
+    var bt = el('button', 'btn-borda', 'Bloquear horário'); bt.type = 'button'; bt.addEventListener('click', function(){ formBloqueio(); }); b.querySelector('.bloco-cab').appendChild(bt);
+    var lista = (st.bloqueios || []).filter(function(x){ return x.ateData >= HOJE && (!st.filtroSala || !x.sala || x.sala === st.filtroSala); });
+    if(!lista.length){ b.appendChild(vazio('Nenhum horário bloqueado', 'Use "Bloquear horário" para fechar uma sala, ou a Casa toda, num dia ou num período.')); return b; }
+    lista.forEach(function(x){
+      var li = el('div', 'fixo-linha bloq-linha'); var t = descreverBloqueio(x);
+      li.appendChild(el('div', 'sala-nome', t[0]));
+      var a = el('div', null, t[1]); li.appendChild(a);
+      var c = el('div', null, t[2]); if(x.motivo) c.appendChild(el('small', null, x.motivo)); li.appendChild(c);
+      var bx = el('button', 'btn-texto perigo', 'Desbloquear'); bx.type = 'button';
+      bx.addEventListener('click', function(){
+        if(!bx.dataset.ok){ bx.dataset.ok = '1'; bx.textContent = 'Confirmar desbloqueio'; setTimeout(function(){ if(bx.isConnected){ delete bx.dataset.ok; bx.textContent = 'Desbloquear'; } }, 5000); return; }
+        bx.disabled = true;
+        escrever('b' + x.id, function(){ return api('DELETE', '/api/admin/bloqueios/' + x.id); }).then(function(ok){ if(ok) toast('Horário desbloqueado. Já pode ser reservado.'); else bx.disabled = false; });
+      });
+      li.appendChild(bx); b.appendChild(li);
+    });
+    return b;
+  }
+  function formBloqueio(){
+    abrirJanela('Bloquear horário', function(j, fechar){
+      var f = el('form'); f.noValidate = true; var cs = el('div', 'campos'); var hs = horasAbertas();
+      cs.appendChild(campo('Sala', seletor('bq-sala', [['', 'Todas as salas']].concat(salasOrdenadas().map(function(x){ return [x.id, nomeSala(x.id)]; })), st.filtroSala || ''), 'largo'));
+      var iDe = entrada('bq-de-dia', 'date', HOJE), iAte = entrada('bq-ate-dia', 'date', HOJE);
+      cs.appendChild(campo('Do dia', iDe)); cs.appendChild(campo('Até o dia', iAte, null, 'Para um dia só, deixe igual.'));
+      iDe.addEventListener('change', function(){ if(!iAte.value || iAte.value < iDe.value) iAte.value = iDe.value; });
+      var lm = el('label', 'chave bq-inteiro'); var cb = el('input'); cb.type = 'checkbox'; cb.id = 'bq-inteiro'; cb.checked = true;
+      lm.appendChild(cb); lm.appendChild(el('span', 'trilho')); lm.appendChild(el('span', null, 'O dia inteiro'));
+      var cInt = el('div', 'campo largo'); cInt.appendChild(lm); cs.appendChild(cInt);
+      var cDe = campo('Das', seletor('bq-de', hs.slice(0, -1).map(function(h){ return [h, pad(h) + 'h']; }), hs[0]));
+      var cAte = campo('Até', seletor('bq-ate', hs.slice(1).map(function(h){ return [h, pad(h) + 'h']; }), hs[hs.length - 1]));
+      cs.appendChild(cDe); cs.appendChild(cAte);
+      function ajustar(){ cDe.hidden = cAte.hidden = cb.checked; }
+      cb.addEventListener('change', ajustar); ajustar();
+      cs.appendChild(campo('Motivo (opcional)', entrada('bq-motivo', 'text', '', {maxlength: 80, placeholder: 'Ex.: Feriado, manutenção, uso da Casa'}), 'largo', 'Só a equipe vê. No site aparece apenas "Indisponível".'));
+      f.appendChild(cs);
+      var rod = el('div', 'rodape-form'); var msg = el('p', 'msg'); msg.setAttribute('role', 'alert'); rod.appendChild(msg);
+      var c = el('button', 'btn-borda', 'Cancelar'); c.type = 'button'; c.addEventListener('click', fechar); rod.appendChild(c);
+      var sv = el('button', 'btn', 'Bloquear'); sv.type = 'submit'; rod.appendChild(sv); f.appendChild(rod);
+      f.addEventListener('submit', function(e){
+        e.preventDefault(); msg.textContent = '';
+        var deDia = iDe.value, ateDia = iAte.value || iDe.value, de = +$('bq-de').value, ate = +$('bq-ate').value;
+        if(!deDia){ msg.textContent = 'Escolha o dia.'; return; }
+        if(ateDia < deDia){ msg.textContent = 'O último dia precisa ser igual ou depois do primeiro.'; return; }
+        if(!cb.checked && ate <= de){ msg.textContent = 'O horário final precisa ser depois do inicial.'; return; }
+        var dados = { sala: $('bq-sala').value, deData: deDia, ateData: ateDia, diaInteiro: cb.checked, de: de, ate: ate, motivo: $('bq-motivo').value.trim() };
+        sv.disabled = true;
+        api('POST', '/api/admin/bloqueios', dados).then(function(){
+          return recarregar().then(function(){ fechar(); toast('Horário bloqueado: ' + descreverBloqueio({sala: dados.sala, deData: deDia, ateData: ateDia, de: cb.checked ? 0 : de, ate: cb.checked ? 24 : ate}).join(', ') + '.'); });
+        }, function(err){ sv.disabled = false; if(err && err.status === 401) return falha(err); msg.textContent = (err && err.message) || 'Não foi possível bloquear agora.'; });
+      });
+      j.appendChild(f);
+    });
   }
 
   /* Janela: criar ou editar reserva */
@@ -431,12 +504,19 @@
 
   /* Profissionais: o que aparece na página Profissionais e na galeria do início */
   function telaProfissionais(s){
+    var todos = st.profissionais || [];
+    var fund = todos.filter(function(x){ return x.fundadora; }), equipe = todos.filter(function(x){ return !x.fundadora; });
+    var bf = bloco('Fundadoras', 'Aparecem numa área própria do site, separadas da equipe');
+    var nf = el('button', 'btn-borda', 'Nova fundadora'); nf.type = 'button'; nf.addEventListener('click', function(){ formProfissional(null, true); });
+    bf.querySelector('.bloco-cab').appendChild(nf);
+    if(!fund.length) bf.appendChild(vazio('Nenhuma fundadora marcada', 'Abra "Editar" numa profissional e escolha "Fundadora da Casa" em "Onde aparece".'));
+    fund.forEach(function(x, i){ bf.appendChild(cartaoProfissional(x, i, fund.length)); });
+    s.appendChild(bf);
     var b = bloco('Profissionais', 'A ordem daqui é a ordem do site. Quem está escondido não aparece para as pessoas');
     var novo = el('button', 'btn', 'Novo profissional'); novo.type = 'button'; novo.addEventListener('click', function(){ formProfissional(null); });
     b.querySelector('.bloco-cab').appendChild(novo);
-    var lista = st.profissionais || [];
-    if(!lista.length) b.appendChild(vazio('Nenhum profissional ainda', 'Use "Novo profissional" para cadastrar nome, especialidade e foto.'));
-    lista.forEach(function(x, i){ b.appendChild(cartaoProfissional(x, i, lista.length)); });
+    if(!equipe.length) b.appendChild(vazio('Nenhum profissional ainda', 'Use "Novo profissional" para cadastrar nome, especialidade e foto.'));
+    equipe.forEach(function(x, i){ b.appendChild(cartaoProfissional(x, i, equipe.length)); });
     s.appendChild(b);
   }
   function botaoFoto(id, temFoto, rota, nome){
@@ -471,6 +551,7 @@
     cb.addEventListener('change', function(){ var v = cb.checked; rot.textContent = v ? 'Aparece no site' : 'Escondido'; escrever('p' + x.id, function(){ return api('PATCH', '/api/admin/profissionais/' + x.id, {ativo: v}); }).then(function(ok){ if(ok) toast(x.nome + (v ? ' agora aparece no site.' : ' não aparece mais no site.')); else { cb.checked = !v; rot.textContent = !v ? 'Aparece no site' : 'Escondido'; } }); });
     cab.appendChild(ch); corpo.appendChild(cab);
     if(x.especialidade) corpo.appendChild(el('p', 'prof-esp', x.especialidade));
+    if(x.fundadora && x.bio) corpo.appendChild(el('p', 'prof-bio', x.bio));
     var info = el('div', 'regras');
     info.appendChild(el('span', null, x.registro ? 'Registro: ' + x.registro : 'Sem registro do conselho'));
     info.appendChild(el('span', null, x.whatsapp ? 'WhatsApp: ' + formatarTel(x.whatsapp) : 'Botão leva para o contato da Casa'));
@@ -483,6 +564,9 @@
       bt.addEventListener('click', function(){ escrever('ordem-prof', function(){ return api('POST', '/api/admin/profissionais/' + x.id + '/mover', {para: m[0]}); }); });
       ac.appendChild(bt);
     });
+    var tr = el('button', 'btn-texto', x.fundadora ? 'Passar para a equipe' : 'Passar para fundadoras'); tr.type = 'button';
+    tr.addEventListener('click', function(){ var v = !x.fundadora; escrever('p' + x.id, function(){ return api('PATCH', '/api/admin/profissionais/' + x.id, {fundadora: v}); }).then(function(ok){ if(ok) toast(x.nome + (v ? ' agora aparece na área das fundadoras.' : ' agora aparece com a equipe.')); }); });
+    ac.appendChild(tr);
     var rm = el('button', 'btn-texto perigo', 'Remover'); rm.type = 'button';
     rm.addEventListener('click', function(){
       if(!rm.dataset.ok){ rm.dataset.ok = '1'; rm.textContent = 'Toque de novo para remover'; setTimeout(function(){ if(rm.isConnected){ delete rm.dataset.ok; rm.textContent = 'Remover'; } }, 5000); return; }
@@ -493,23 +577,31 @@
     art.appendChild(corpo);
     return art;
   }
-  function formProfissional(x){
-    abrirJanela(x ? 'Editar profissional' : 'Novo profissional', function(j, fechar){
+  function formProfissional(x, comoFundadora){
+    var ehFund = x ? !!x.fundadora : !!comoFundadora;
+    abrirJanela(x ? 'Editar ' + (ehFund ? 'fundadora' : 'profissional') : (ehFund ? 'Nova fundadora' : 'Novo profissional'), function(j, fechar){
       var f = el('form'); f.noValidate = true; var cs = el('div', 'campos');
       cs.appendChild(campo('Nome', entrada('pro-nome', 'text', x ? x.nome : '', {autocomplete:'off'})));
+      var onde = seletor('pro-onde', [['0', 'Equipe de profissionais'], ['1', 'Fundadora da Casa']], ehFund ? '1' : '0');
+      cs.appendChild(campo('Onde aparece', onde));
+      var bio = el('textarea'); bio.id = 'pro-bio'; bio.rows = 3; bio.maxLength = 600; bio.placeholder = 'Ex.: Fisioterapeuta há 10 anos, abriu a Casa para reunir cuidado de verdade num lugar só.'; bio.value = x ? (x.bio || '') : '';
+      var cBio = campo('Sobre ela (opcional)', bio, 'largo', 'Aparece na área das fundadoras. Duas ou três frases bastam.');
+      function verBio(){ cBio.hidden = onde.value !== '1'; }
+      onde.addEventListener('change', verBio);
       cs.appendChild(campo('Especialidade', entrada('pro-esp', 'text', x ? x.especialidade : '', {placeholder:'Ex.: Psicóloga Clínica'})));
       cs.appendChild(campo('Registro no conselho (opcional)', entrada('pro-reg', 'text', x ? x.registro : '', {placeholder:'Ex.: CRP 06/123456'})));
       cs.appendChild(campo('WhatsApp (opcional)', entrada('pro-tel', 'tel', x && x.whatsapp ? formatarTel(x.whatsapp) : '', {inputmode:'tel', placeholder:'(19) 99999-9999'}), null, 'Em branco, o botão do site leva para o contato da Casa.'));
       cs.appendChild(campo('Crédito da foto (opcional)', entrada('pro-cred', 'text', x ? x.credito : '', {placeholder:'Ex.: Foto: Nome do fotógrafo'})));
       var arq = entrada('pro-foto', 'file', null, {accept:'image/png,image/jpeg,image/webp'});
       cs.appendChild(campo(x && x.foto ? 'Trocar foto (opcional)' : 'Foto', arq, 'largo', 'Foto em pé (retrato) fica melhor. JPG, PNG ou WebP.'));
+      cs.appendChild(cBio); verBio();
       f.appendChild(cs);
       var rod = el('div', 'rodape-form'); var msg = el('p', 'msg'); msg.setAttribute('role', 'alert'); rod.appendChild(msg);
       var cancelar = el('button', 'btn-borda', 'Cancelar'); cancelar.type = 'button'; cancelar.addEventListener('click', fechar); rod.appendChild(cancelar);
       var salvar = el('button', 'btn', x ? 'Salvar' : 'Cadastrar profissional'); salvar.type = 'submit'; rod.appendChild(salvar); f.appendChild(rod);
       f.addEventListener('submit', function(e){
         e.preventDefault(); msg.textContent = '';
-        var dados = { nome: $('pro-nome').value.trim(), especialidade: $('pro-esp').value.trim(), registro: $('pro-reg').value.trim(), whatsapp: $('pro-tel').value.trim(), credito: $('pro-cred').value.trim() };
+        var dados = { nome: $('pro-nome').value.trim(), especialidade: $('pro-esp').value.trim(), registro: $('pro-reg').value.trim(), whatsapp: $('pro-tel').value.trim(), credito: $('pro-cred').value.trim(), fundadora: onde.value === '1', bio: bio.value.trim() };
         if(dados.nome.length < 2){ msg.textContent = 'Digite o nome.'; return; }
         var dig = dados.whatsapp.replace(/\D/g, ''); if(dig && (dig.length < 10 || dig.length > 13)){ msg.textContent = 'Digite o WhatsApp com DDD, como (19) 99999-9999, ou deixe em branco.'; return; }
         var file = arq.files && arq.files[0];
@@ -523,7 +615,7 @@
         }).then(function(fotoOk){
           return recarregar().then(function(){
             fechar();
-            toast(fotoOk === false ? 'Dados salvos, mas a foto não foi enviada. Tente de novo em "Enviar foto".' : (x ? 'Profissional atualizado.' : dados.nome + ' agora aparece na página Profissionais.'), fotoOk === false);
+            toast(fotoOk === false ? 'Dados salvos, mas a foto não foi enviada. Tente de novo em "Enviar foto".' : (x ? 'Cadastro atualizado.' : dados.nome + (dados.fundadora ? ' agora aparece na área das fundadoras.' : ' agora aparece na página Profissionais.')), fotoOk === false);
           });
         }, function(err){ salvar.disabled = false; salvar.textContent = x ? 'Salvar' : 'Cadastrar profissional'; msg.textContent = err.message || 'Não foi possível salvar agora.'; });
       });
@@ -971,7 +1063,7 @@
   }
   function recarregar(){
     return api('GET', '/api/admin/dados').then(function(r){
-      st.geral = r.geral; st.salas = r.salas; st.fixos = r.fixos; st.profissionais = r.profissionais || []; st.reservas = r.reservas; st.parceiros = r.parceiros || []; st.atendimentos = r.atendimentos || []; st.seguranca = r.seguranca || null;
+      st.geral = r.geral; st.salas = r.salas; st.fixos = r.fixos; st.bloqueios = r.bloqueios || []; st.profissionais = r.profissionais || []; st.reservas = r.reservas; st.parceiros = r.parceiros || []; st.atendimentos = r.atendimentos || []; st.seguranca = r.seguranca || null;
       hoje = deChave(r.agora.data); HOJE = r.agora.data;
       st.carregado = true; $('estado').textContent = '';
       if(podeRedesenhar()) desenhar(); else { redesenhoPendente = true; desenharMenu(); }
